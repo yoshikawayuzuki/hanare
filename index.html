@@ -99,7 +99,7 @@
 <div class="veil hidden" id="result" style="display:none">
   <div class="panel">
     <div class="row" style="justify-content:flex-end">
-      <div class="coll" id="coll">過ごした夜 0 / 10</div>
+      <div class="coll" id="coll">過ごした夜 0 / 11</div>
     </div>
     <h2 id="nightName">—</h2>
     <div class="kata" id="kataName"></div>
@@ -113,7 +113,7 @@
 /* =========================================================
    離 -hanasu-  (v5)
    入力は「離す瞬間」。離しかたの軸:
-     鋭さ / 震え / 大きさ / 向き(昇る沈む) / ながれ
+     鋭さ / 震え / 大きさ / 向き(昇る沈む)
    創発と探究:
      誘導 … 持つ光に子が寄る
      むすび … 子のそばで離すと番
@@ -141,6 +141,8 @@ const GAME_LEN = 180;
 const ERA_AT = [60, 120];
 const ERA_NAME = ["宵", "夜半", "暁"];
 const MAX_BEINGS = 64;
+const SUN_MS = 4200;   // つきのこ(約2.6s)より長く触れると あかりのもと が生まれる
+const MOON_R = 15, SUN_R = 30;   // この半径以上で つきのこ / あかりのもと の性質を持つ
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /* ---------- 画面 & 座標 ---------- */
@@ -163,8 +165,9 @@ function pt(e){
 let mode = "title", playT = 0, era = 0, shake = 0;
 let beings = [], ripples = [], links = [], words = [], motes = [], flashes = [], dust = [], stars = [];
 let resoTimes = [], found = {}, lastStats = null;
-let lastSpawnT = -99, combo = 0, maxCombo = 0, twinWatch = null;
-let moonCount = 0, hirakiCount = 0, pairCount = 0, fusionCount = 0;
+let lastSpawnT = -99, combo = 0, maxCombo = 0;
+let multiBuf = [], multiTimer = null;
+let hirakiCount = 0, pairCount = 0, fusionCount = 0;
 const discoveredNights = new Set();
 
 function progress(){ return Math.min(1, playT / GAME_LEN); }
@@ -296,9 +299,10 @@ function announce(key, str, x, y, big){
 function matOf(b){ return Math.min(1, (playT - b.born) / 6); }
 function checkDiscovery(rel, b){
   const tries = [
+    ["taiyo", b.sun, "あかりのもと"], ["tsuki", b.moon, "つきのこ"],
     ["hirari", rel.sharp > .8, "ひらり"], ["sotto", rel.sharp < .12 && rel.size > .25, "そっと"],
     ["furue", rel.tremor > .65, "ふるえ"], ["noboru", rel.lift > .7 && rel.sharp > .4, "のぼる"],
-    ["shizumu", rel.lift < -.7, "しずむ"], ["nagare", rel.stroke > .75, "ながれ"], ["tsuki", b.moon, "つきのこ"],
+    ["shizumu", rel.lift < -.7, "しずむ"],
   ];
   for (const [k, cond, str] of tries){ if (cond){ announce(k, str, b.x, b.y-34); return; } }
 }
@@ -307,23 +311,29 @@ function checkDiscovery(rel, b){
 function hueOf(sharp){ return 35 + (205-35)*sharp; }
 function easeOutBack(t){ const c1 = 1.70158, c3 = c1+1; return 1 + c3*Math.pow(t-1,3) + c1*Math.pow(t-1,2); }
 
+/* 半径から つきのこ / あかりのもと の性質を決める */
+function reclass(b){
+  b.sun = b.r >= SUN_R;
+  b.moon = !b.sun && b.r >= MOON_R;
+}
 function makeBeing(rel){
-  const moon = rel.size >= .98, speed = 14 + rel.sharp*160;
+  const sun = rel.durMs >= SUN_MS;
+  const moon = !sun && rel.size >= .98;
+  const speed = 14 + rel.sharp*160;
   return {
     x: rel.x, y: rel.y, vx: Math.cos(rel.dir)*speed, vy: Math.sin(rel.dir)*speed,
-    r: moon ? 15 : 3.5 + rel.size*9, sharp: rel.sharp, tremor: rel.tremor, size: rel.size,
-    lift: rel.lift, streak: rel.stroke, hue: moon ? 48 : hueOf(rel.sharp), waver: !!rel.waver,
+    r: sun ? 34 : moon ? 15 : 3.5 + rel.size*9, sharp: rel.sharp, tremor: rel.tremor, size: rel.size,
+    lift: rel.lift, streak: rel.stroke, hue: sun ? 40 : moon ? 48 : hueOf(rel.sharp), waver: !!rel.waver,
     note: Math.round((1-rel.size)*(SCALE.length-1)), phase: Math.random()*7, born: playT,
-    flicker: 1, cool: 0, fcool: .8, tx: 0, ty: 0, leaving: 0, moon, grabbed: false,
-    partner: null, trail: [], drag: null, playCool: 0
+    flicker: 1, cool: 0, fcool: .8, tx: 0, ty: 0, leaving: 0, moon, sun, grabbed: false,
+    partner: null, litter: null, trail: [], drag: null, playCool: 0
   };
 }
 function spawnBeing(rel){
   const b = makeBeing(rel);
   beings.push(b);
-  if (b.moon) moonCount++;
   if (beings.filter(x => !x.leaving).length > MAX_BEINGS){
-    const oldest = beings.find(x => !x.leaving && !x.moon) || beings[0]; oldest.leaving = .0001;
+    const oldest = beings.find(x => !x.leaving && !x.moon && !x.sun) || beings[0]; oldest.leaving = .0001;
   }
   ripples.push({x: b.x, y: b.y, r: b.r, max: 90 + rel.sharp*130, a: .5, hue: b.hue, w: 1});
   flashes.push({x: b.x, y: b.y, t: 0, r: 26 + b.size*30, hue: b.hue});
@@ -333,7 +343,7 @@ function spawnBeing(rel){
   let mate = null, md = 84;
   for (const o of beings){ if (o === b || o.leaving || o.partner || o.grabbed) continue;
     const d = Math.hypot(o.x-b.x, o.y-b.y); if (d < md){ md = d; mate = o; } }
-  if (mate) bind(b, mate, false);
+  if (mate) bind(b, mate);
 
   /* つれ */
   const gap = playT - lastSpawnT;
@@ -346,30 +356,50 @@ function spawnBeing(rel){
     announce("tsure", "つれ", b.x, b.y-46);
   }
 
-  /* ふたご: ほぼ同時に別の指で離すと対になる */
-  if (twinWatch && playT - twinWatch.t < .24 && twinWatch.id !== rel.id && twinWatch.being && !twinWatch.being.leaving){
-    bind(b, twinWatch.being, true);
-    twinWatch = null;
-  } else {
-    twinWatch = { t: playT, being: b, id: rel.id };
-  }
+  /* 多胎: ほぼ同時に複数の指で離すと ふたご〜いつつご */
+  registerMulti(b);
 
-  if (era === 2) b.vy -= 60;                 // 暁: 生まれた子は空へ向かう
   if (rel.sharp > .35) shake = Math.min(7, shake + rel.sharp*5);
   vibrate(rel.sharp > .55 ? 6 : 12);
   checkDiscovery(rel, b);
   return b;
 }
-function bind(a, b, strong){
+function bind(a, b){
   a.partner = b; b.partner = a; pairCount++;
   links.push({a, b, t: 0, hue: 48, strong: true});
   ripples.push({x:(a.x+b.x)/2, y:(a.y+b.y)/2, r:8, max:80, a:.4, hue:48, w:1});
   chime(b.note, 0, .05, .9);
-  if (strong){ const ang = Math.atan2(b.y-a.y, b.x-a.x); const sp = 60;
-    a.vx = -Math.cos(ang)*sp; a.vy = -Math.sin(ang)*sp; b.vx = Math.cos(ang)*sp; b.vy = Math.sin(ang)*sp;
-    announce("futago", "ふたご", (a.x+b.x)/2, (a.y+b.y)/2 - 40); }
-  else announce("musubi", "むすび", (a.x+b.x)/2, (a.y+b.y)/2 - 40);
+  announce("musubi", "むすび", (a.x+b.x)/2, (a.y+b.y)/2 - 40);
   vibrate([6, 30, 6]);
+}
+/* 多胎: 同時に離した本数で名づけ、房としてまとめる */
+const MULTI_NAME = {2:"ふたご", 3:"みつご", 4:"よつご", 5:"いつつご"};
+function registerMulti(b){
+  multiBuf = multiBuf.filter(e => playT - e.t < .28 && !e.b.leaving);
+  multiBuf.push({b, t: playT});
+  clearTimeout(multiTimer); multiTimer = setTimeout(resolveMulti, 200);
+}
+function resolveMulti(){
+  const grp = multiBuf.filter(e => !e.b.leaving).map(e => e.b); multiBuf = [];
+  if (grp.length < 2 || mode !== "play") return;
+  const k = Math.min(grp.length, 5);
+  let cx = 0, cy = 0; for (const m of grp){ cx += m.x; cy += m.y; } cx /= grp.length; cy /= grp.length;
+  const litter = { members: grp };
+  for (const m of grp){
+    m.litter = litter; m.partner = null;
+    const ang = Math.atan2(m.y - cy, m.x - cx) || Math.random()*7;
+    m.vx = Math.cos(ang)*70; m.vy = Math.sin(ang)*70;        // 放射状にひらく
+  }
+  for (let i = 0; i < grp.length; i++){
+    const a = grp[i], c = grp[(i+1) % grp.length];
+    if (grp.length > 2 || i === 0) links.push({a, b: c, t: 0, hue: 48, strong: true});
+  }
+  pairCount += grp.length - 1;
+  ripples.push({x: cx, y: cy, r: 10, max: 110, a: .45, hue: 48, w: 1.2});
+  flashes.push({x: cx, y: cy, t: 0, r: 54, hue: 48});
+  [...new Set(grp.map(m => m.note))].slice(0,4).forEach((n, i) => chime(n, 0, i*.06, .9));
+  announce("multi" + k, MULTI_NAME[k], cx, cy - 44);
+  vibrate([6, 28, 6, 28, 6]);
 }
 /* 誕生・衝突で周囲を押しのける */
 function burst(x, y, power){
@@ -382,28 +412,47 @@ function burst(x, y, power){
 /* 融合 */
 function fuse(a, b){
   const big = a.r >= b.r ? a : b, small = big === a ? b : a;
-  big.size = Math.min(1, big.size + small.size*.6 + .08);
-  big.r = Math.min(20, 3.5 + big.size*9 + (big.moon ? 7 : 0));
-  big.hue = (a.hue + b.hue)/2;
-  big.note = Math.round((a.note + b.note)/2);
+  const wasMoon = big.moon, wasSun = big.sun;
+  big.r = Math.min(64, Math.sqrt(big.r*big.r + small.r*small.r));   // 面積合算=必ず元より大きく
+  big.size = Math.min(1, big.size + small.size*.5);
+  big.note = Math.max(0, Math.round((a.note + b.note)/2) - 1);
   big.tremor = (a.tremor + b.tremor)/2; big.sharp = (a.sharp + b.sharp)/2;
-  big.lift = (a.lift + b.lift)/2; big.fcool = 1.2;
-  big.vx = (a.vx + b.vx)*.4; big.vy = (a.vy + b.vy)*.4;
-  if (small.partner && small.partner !== big){ small.partner.partner = null; }
+  big.lift = (a.lift + b.lift)/2; big.fcool = 1.4;
+  big.vx = (a.vx + b.vx)*.35; big.vy = (a.vy + b.vy)*.35;
+  if (small.partner && small.partner !== big) small.partner.partner = null;
+  if (small.litter) small.litter = null;
   small.leaving = 99;
-  flashes.push({x: big.x, y: big.y, t: 0, r: 60, hue: big.hue});
-  ripples.push({x: big.x, y: big.y, r: 8, max: 120, a: .5, hue: big.hue, w: 1.2});
+  reclass(big);                                                    // 大きくなれば つきのこ→あかりのもと へ
+  big.hue = big.sun ? 40 : big.moon ? 48 : (a.hue + b.hue)/2;
+  const grew = (big.moon && !wasMoon) || (big.sun && !wasSun);
+  flashes.push({x: big.x, y: big.y, t: 0, r: 50 + big.r*1.6, hue: big.hue});
+  ripples.push({x: big.x, y: big.y, r: 8, max: 100 + big.r*3, a: .5, hue: big.hue, w: 1.3});
   chime(big.note, .4); chime(big.note - 2, 0, .08, .7);
+  if (grew) eraBell();                                             // 性質が変わる瞬間は荘厳に
   fusionCount++;
   announce("mazari", "まざり", big.x, big.y - 40);
   vibrate([10, 30, 10]);
 }
 
-function nearestMoon(b){
+/* 自分より大きく、重力圏内で最も近い星(=公転の中心) */
+function biggerNeighbor(b){
   let best = null, bd = 1e9;
-  for (const m of beings){ if (!m.moon || m === b || m.leaving) continue;
-    const d = Math.hypot(m.x-b.x, m.y-b.y); if (d < bd){ bd = d; best = m; } }
-  return best && bd < 320 ? {m: best, d: bd} : null;
+  for (const m of beings){ if (m === b || m.leaving || m.r <= b.r*1.08) continue;
+    const range = Math.min(m.r * 5.5, Math.min(W, H) * 0.4);  // 大きい星ほど広いが画面の4割まで
+    const d = Math.hypot(m.x-b.x, m.y-b.y);
+    if (d < range && d < bd){ bd = d; best = m; } }
+  return best ? {m: best, d: bd} : null;
+}
+function applyOrbit(b, center, dt){
+  const m = center.m, dx = m.x-b.x, dy = m.y-b.y, d = center.d || Math.hypot(dx, dy) || 1;
+  const mass = 1 - Math.min(.7, b.r/40);          // 小さい星ほど強く回される
+  const g = Math.min(2.2, m.r/15);                // 中心が大きいほど強い重力
+  const orbitR = m.r*2.0 + (Math.abs(b.note)%4)*16;
+  const radial = (d - orbitR) * 1.3 * mass * g;   // 軌道半径へ引き戻す
+  b.vx += dx/d*radial*dt; b.vy += dy/d*radial*dt;
+  const tang = 38 * mass * g;                      // 公転(接線方向)
+  b.vx += -dy/d*tang*dt; b.vy += dx/d*tang*dt;
+  b.vx *= (1 - dt*.7*mass); b.vy *= (1 - dt*.7*mass);
 }
 
 function updateBeing(b, dt){
@@ -416,16 +465,20 @@ function updateBeing(b, dt){
   }
   if (b.leaving > 0){ b.leaving += dt*.6; b.y -= dt*26; b.flicker = Math.max(0, 1 - b.leaving);
     if (b.partner && b.partner.partner === b) b.partner.partner = null; return; }
-  if (b.moon){
-    /* つきのこ=太陽: 自走せず、その場でふわふわ漂うだけ */
-    b.phase += dt*.8;
-    b.vx *= (1 - dt*2.2); b.vy *= (1 - dt*2.2);            // 放られた勢いはすぐ抜ける
-    b.x += Math.sin(playT*.5 + b.phase)*7*dt + b.vx*dt;
-    b.y += Math.cos(playT*.42 + b.phase*1.3)*7*dt + b.vy*dt;
+  const center = biggerNeighbor(b);
+  if (b.sun){
+    /* あかりのもと: 自走しない。中心があれば公転、なければその場でふわふわ */
+    b.phase += dt*.7;
+    b.vx *= (1 - dt*2.2); b.vy *= (1 - dt*2.2);
+    if (center){ applyOrbit(b, center, dt); b.x += b.vx*dt; b.y += b.vy*dt; }
+    else {
+      b.x += Math.sin(playT*.4 + b.phase)*6*dt + b.vx*dt;
+      b.y += Math.cos(playT*.34 + b.phase*1.3)*6*dt + b.vy*dt;
+    }
     const mg = 90;
     if (b.x < mg) b.x += (mg-b.x)*dt*2; if (b.x > W-mg) b.x -= (b.x-(W-mg))*dt*2;
     if (b.y < mg) b.y += (mg-b.y)*dt*2; if (b.y > H-mg) b.y -= (b.y-(H-mg))*dt*2;
-    b.flicker = .92;
+    b.flicker = .95;
     if (b.cool > 0) b.cool -= dt; if (b.fcool > 0) b.fcool -= dt;
     return;
   }
@@ -437,7 +490,7 @@ function updateBeing(b, dt){
   b.vx += (b.vx/sp*target - b.vx)*dt*1.5; b.vy += (b.vy/sp*target - b.vy)*dt*1.5;
   const wob = (1 - b.sharp)*22 + b.tremor*30;
   b.vx += Math.cos(b.phase)*wob*dt; b.vy += Math.sin(b.phase*1.3)*wob*dt;
-  b.vy += -b.lift*16*dt; b.vy += -dawnLift()*18*dt;
+  b.vy += -b.lift*16*dt;
 
   /* 誘導: すべての持っている光に寄る */
   if (mode === "play" && holds.size){
@@ -456,19 +509,16 @@ function updateBeing(b, dt){
     const m = b.partner, dx = m.x-b.x, dy = m.y-b.y, d = Math.hypot(dx, dy) || 1, want = (d-40)/60;
     b.vx += dx/d*want*30*dt; b.vy += dy/d*want*30*dt; b.vx += -dy/d*14*dt; b.vy += dx/d*14*dt;
   } else if (b.partner){ b.partner = null; }
-  if (!b.moon){
-    const nm = nearestMoon(b);
-    if (nm){
-      const {m, d} = nm, dx = m.x-b.x, dy = m.y-b.y;
-      const mass = 1 - b.size*.7;                       // 小さい星ほど引き寄せられる
-      const orbitR = 52 + (Math.abs(b.note)%4)*20;      // 子ごとに軌道半径
-      const radial = (d - orbitR) * 1.5 * mass;          // 軌道半径へ引き戻す重力
-      b.vx += dx/d*radial*dt; b.vy += dy/d*radial*dt;
-      const tang = 40 * mass;                            // 公転(接線方向)
-      b.vx += -dy/d*tang*dt; b.vy += dx/d*tang*dt;
-      b.vx *= (1 - dt*.7*mass); b.vy *= (1 - dt*.7*mass); // 軌道を落ち着かせる
-    }
+  if (b.litter){
+    const mem = b.litter.members.filter(m => !m.leaving);
+    if (mem.length >= 2){
+      let cx = 0, cy = 0; for (const m of mem){ cx += m.x; cy += m.y; } cx /= mem.length; cy /= mem.length;
+      const dx = cx-b.x, dy = cy-b.y, d = Math.hypot(dx, dy) || 1, want = (d-46)/60;
+      b.vx += dx/d*want*26*dt; b.vy += dy/d*want*26*dt;     // 房としてまとまる
+      b.vx += -dy/d*12*dt; b.vy += dx/d*12*dt;              // ゆるく回る
+    } else b.litter = null;
   }
+  if (center){ applyOrbit(b, center, dt); }
 
   const mgn = 60;
   if (b.x < mgn) b.vx += (mgn-b.x)*dt*2;
@@ -507,20 +557,29 @@ function drawBeing(b){
   const a = Math.max(0, b.flicker); if (a <= 0) return;
   const grow = mode === "play" ? easeOutBack(Math.min(1, (playT-b.born)*2.4)) : 1;
   const r = b.r*Math.max(.05, grow)*(1 + .06*Math.sin(playT*2.4 + b.phase));
+  /* 暁: 子が暖色へ寄り、光が満ちる */
+  const dl = mode === "play" ? dawnLift() : 0;
+  const hue = b.sun || b.moon ? b.hue : b.hue + (40 - b.hue)*dl*.8;
+  const lum = 92 + dl*6;
   if (b.trail.length > 2 && mode === "play"){
     for (let i = 1; i < b.trail.length; i++){ const f = i/b.trail.length;
-      ctx.strokeStyle = `hsla(${b.hue},80%,70%,${.22*f*a})`; ctx.lineWidth = r*.5*f;
+      ctx.strokeStyle = `hsla(${hue},80%,70%,${.22*f*a})`; ctx.lineWidth = r*.5*f;
       ctx.beginPath(); ctx.moveTo(b.trail[i-1].x, b.trail[i-1].y); ctx.lineTo(b.trail[i].x, b.trail[i].y); ctx.stroke(); }
   }
-  const halo = b.grabbed ? 6.2 : 5;
+  const halo = (b.grabbed ? 6.2 : 5) * (1 + dl*.5);
   const g = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, r*halo);
-  g.addColorStop(0, `hsla(${b.hue},85%,72%,${.85*a})`);
-  g.addColorStop(.25, `hsla(${b.hue},80%,60%,${.28*a})`);
-  g.addColorStop(1, `hsla(${b.hue},80%,55%,0)`);
+  g.addColorStop(0, `hsla(${hue},85%,72%,${.85*a})`);
+  g.addColorStop(.25, `hsla(${hue},80%,60%,${(.28+dl*.18)*a})`);
+  g.addColorStop(1, `hsla(${hue},80%,55%,0)`);
   ctx.fillStyle = g; ctx.beginPath(); ctx.arc(b.x, b.y, r*halo, 0, 7); ctx.fill();
-  ctx.fillStyle = `hsla(${b.hue},60%,92%,${a})`; ctx.beginPath(); ctx.arc(b.x, b.y, r*.55, 0, 7); ctx.fill();
-  if (b.moon){ ctx.strokeStyle = `hsla(48,70%,85%,${.3*a})`; ctx.lineWidth = .8; ctx.beginPath(); ctx.arc(b.x, b.y, r*1.7, 0, 7); ctx.stroke(); }
-  if (b.grabbed){ ctx.strokeStyle = `hsla(${b.hue},80%,88%,${.5*a})`; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(b.x, b.y, r*2.4, 0, 7); ctx.stroke(); }
+  ctx.fillStyle = `hsla(${hue},60%,${lum}%,${a})`; ctx.beginPath(); ctx.arc(b.x, b.y, r*.55, 0, 7); ctx.fill();
+  if (b.sun){
+    for (let k = 0; k < 3; k++){
+      ctx.strokeStyle = `hsla(40,80%,80%,${(.22-k*.05)*a})`; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(b.x, b.y, r*(1.5 + k*.5 + .2*Math.sin(playT*1.5+k)), 0, 7); ctx.stroke();
+    }
+  } else if (b.moon){ ctx.strokeStyle = `hsla(48,70%,85%,${.3*a})`; ctx.lineWidth = .8; ctx.beginPath(); ctx.arc(b.x, b.y, r*1.7, 0, 7); ctx.stroke(); }
+  if (b.grabbed){ ctx.strokeStyle = `hsla(${hue},80%,88%,${.5*a})`; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(b.x, b.y, r*2.4, 0, 7); ctx.stroke(); }
 }
 
 /* ---------- 響き・連鎖 ---------- */
@@ -646,9 +705,9 @@ addEventListener("keyup", e => {
 /* ---------- 進行 ---------- */
 function startPlay(){
   beings = []; ripples = []; links = []; words = []; motes = []; flashes = []; resoTimes = []; found = {};
-  holds.clear(); grabs.clear(); twinWatch = null;
+  holds.clear(); grabs.clear(); multiBuf = []; clearTimeout(multiTimer);
   playT = 0; mode = "play"; era = 0; shake = 0;
-  lastSpawnT = -99; combo = 0; maxCombo = 0; moonCount = 0; hirakiCount = 0; pairCount = 0; fusionCount = 0;
+  lastSpawnT = -99; combo = 0; maxCombo = 0; hirakiCount = 0; pairCount = 0; fusionCount = 0;
   titleEl.classList.add("hidden");
   resultEl.classList.add("hidden"); setTimeout(() => resultEl.style.display = "none", 1200);
   clockEl.classList.add("on"); eraEl.textContent = ERA_NAME[0]; eraEl.classList.add("on"); applyEraStyle(0);
@@ -668,13 +727,14 @@ function markEra(idx){
 function snapshot(){
   const alive = beings.filter(b => !b.leaving), n = alive.length;
   if (n === 0) return {n:0};
-  let sh=0, lift=0, cx=0, cy=0, trSum=0, trN=0;
+  let sh=0, lift=0, cx=0, cy=0, trSum=0, trN=0, moonN=0, sunN=0;
   for (const b of alive){ sh+=b.sharp; lift+=b.lift; cx+=b.x; cy+=b.y;
+    if (b.sun) sunN++; else if (b.moon) moonN++;
     if (b.waver){ trSum+=b.tremor; trN++; } }
   sh/=n; lift/=n; cx/=n; cy/=n;
   const tr = trN ? trSum/trN : 0;
   let spread=0; for (const b of alive) spread += Math.hypot(b.x-cx, b.y-cy); spread = (spread/n)/Math.min(W,H);
-  return {n, sh, tr, trN, lift, spread, moonCount, hirakiCount, pairCount, fusionCount, maxCombo};
+  return {n, sh, tr, trN, lift, spread, moonCount: moonN, sunCount: sunN, hirakiCount, pairCount, fusionCount, maxCombo};
 }
 function startFinale(){
   mode = "finale"; clockEl.classList.remove("on"); eraEl.classList.remove("on"); holdHumStop();
@@ -699,14 +759,15 @@ function kataOf(s){
 }
 function nightOf(s){
   if (!s || s.n === 0) return {key:"silence", name:"沈黙の夜"};
-  if (s.moonCount >= 2) return {key:"moon", name:"月見の夜"};
-  if (s.hirakiCount >= 4) return {key:"chorus", name:"合奏の夜"};
-  if (s.fusionCount >= 4) return {key:"melt", name:"溶暗の夜"};
-  if (s.n >= 40) return {key:"flood", name:"氾濫の夜"};
-  if (s.pairCount >= 6) return {key:"bond", name:"睦みの夜"};
-  if (s.lift > .4) return {key:"rise", name:"昇天の夜"};
-  if (s.lift < -.4) return {key:"sink", name:"沈潜の夜"};
-  if (s.spread < .18) return {key:"hearth", name:"灯火の夜"};
+  if (s.sunCount >= 4) return {key:"hakuya", name:"白夜の夜"};
+  if (s.hirakiCount >= 5) return {key:"chorus", name:"合奏の夜"};
+  if (s.n >= 44) return {key:"flood", name:"氾濫の夜"};
+  if (s.moonCount >= 6) return {key:"moon", name:"月見の夜"};
+  if (s.fusionCount >= 8) return {key:"melt", name:"溶暗の夜"};
+  if (s.pairCount >= 8) return {key:"bond", name:"睦みの夜"};
+  if (s.lift > .45) return {key:"rise", name:"昇天の夜"};
+  if (s.lift < -.45) return {key:"sink", name:"沈潜の夜"};
+  if (s.spread < .17) return {key:"hearth", name:"灯火の夜"};
   return {key:"drift", name:"流転の夜"};
 }
 function showResult(){
@@ -716,12 +777,12 @@ function showResult(){
   document.getElementById("kataName").textContent = s.n ? kataOf(s) : "";
   const cells = s.n ? [
     [s.n, "生まれた"], [Math.round((1-s.sh)*100)+"%", "そっと"], [s.trN ? Math.round((1-s.tr)*100)+"%" : "—", "迷いなく"],
-    [s.lift > .1 ? "昇" : s.lift < -.1 ? "沈" : "—", "かたむき"],
+    [s.moonCount + s.sunCount, "ともしび"],
     [s.pairCount, "むすび"], [s.hirakiCount, "ひらき"], [s.fusionCount, "まざり"], ["×"+s.maxCombo, "つれ"],
   ] : [["0", "生まれた"]];
   document.getElementById("grid").innerHTML =
     cells.map(([v, l]) => `<div class="cell"><b>${v}</b><span>${l}</span></div>`).join("");
-  document.getElementById("coll").textContent = "過ごした夜 " + discoveredNights.size + " / 10";
+  document.getElementById("coll").textContent = "過ごした夜 " + discoveredNights.size + " / 11";
   resultEl.style.display = "flex";
   requestAnimationFrame(() => resultEl.classList.remove("hidden"));
 }
@@ -748,8 +809,10 @@ function frame(now){
   }
   shake *= (1 - dt*5); if (shake < .05) shake = 0;
   const shx = (Math.random()-.5)*shake, shy = (Math.random()-.5)*shake;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = "source-over";   // ★前フレームのlighterを必ず解除
+  ctx.clearRect(0, 0, canvas.width, canvas.height); // ★物理ピクセルを全消去(残像根絶)
   ctx.setTransform(DPR, 0, 0, DPR, shx*DPR, shy*DPR);
-  ctx.globalCompositeOperation = "source-over";   // ★前フレームのlighterが残っても確実にクリア
 
   const p = progress();
   ctx.fillStyle = "#070a12"; ctx.fillRect(-12, -12, W+24, H+24);
@@ -759,7 +822,7 @@ function frame(now){
   ctx.fillStyle = vg; ctx.fillRect(-12, -12, W+24, H+24);
   const dl = dawnLift();
   if (dl > 0){ const dg = ctx.createLinearGradient(0, H, 0, H*.4);
-    dg.addColorStop(0, `hsla(32,55%,55%,${.10*dl})`); dg.addColorStop(1, "hsla(32,55%,55%,0)");
+    dg.addColorStop(0, `hsla(34,60%,58%,${.2*dl})`); dg.addColorStop(.6, `hsla(34,55%,50%,${.06*dl})`); dg.addColorStop(1, "hsla(34,55%,55%,0)");
     ctx.fillStyle = dg; ctx.fillRect(0, 0, W, H); }
   if (!reduceMotion && (mode === "play" || mode === "title")){
     const starA = (p < .7 ? p/.7 : 1 - (p-.7)/.3)*.8;
