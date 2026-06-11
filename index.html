@@ -71,6 +71,9 @@
   #era.on{opacity:.6}
   #combo{position:fixed;top:calc(max(16px,env(safe-area-inset-top)) + 22px);left:18px;
     font-size:11px;letter-spacing:.15em;color:var(--mist);opacity:0;transition:opacity .4s}
+  #hint{position:fixed;bottom:max(28px,env(safe-area-inset-bottom));left:50%;
+    transform:translateX(-50%);font-size:11px;letter-spacing:.28em;text-indent:.28em;
+    color:var(--mist);opacity:0;transition:opacity 2s ease;white-space:nowrap;pointer-events:none;text-align:center}
   #log{position:fixed;left:18px;top:calc(max(16px,env(safe-area-inset-top)) + 46px);
     display:flex;flex-direction:column;gap:3px;pointer-events:none}
   #log .logline{font-size:11px;letter-spacing:.18em;color:var(--mist);
@@ -88,6 +91,7 @@
 <div id="clock">3:00</div>
 <div id="era"></div>
 <div id="combo"></div>
+<div id="hint"></div>
 <div id="log"></div>
 
 <div class="veil" id="title">
@@ -140,7 +144,7 @@ const resultEl = document.getElementById("result");
 const GAME_LEN = 180;
 const ERA_AT = [60, 120];
 const ERA_NAME = ["宵", "夜半", "暁"];
-const MAX_BEINGS = 64;
+const MAX_BEINGS = 128;
 const SUN_MS = 4200;   // つきのこ(約2.6s)より長く触れると あかりのもと が生まれる
 const MOON_R = 15, SUN_R = 30;   // この半径以上で つきのこ / あかりのもと の性質を持つ
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -164,10 +168,11 @@ function pt(e){
 /* ---------- 状態 ---------- */
 let mode = "title", playT = 0, era = 0, shake = 0;
 let beings = [], ripples = [], links = [], words = [], motes = [], flashes = [], dust = [], stars = [];
-let resoTimes = [], found = {}, lastStats = null;
+let resoTimes = [], found = {}, lastStats = null, lastHiraki = -99;
 let lastSpawnT = -99, combo = 0, maxCombo = 0;
 let multiBuf = [], multiTimer = null;
-let hirakiCount = 0, pairCount = 0, fusionCount = 0;
+let hirakiCount = 0, pairCount = 0, fusionCount = 0, spawnCount = 0;
+let playCount = 0, hintTimer = null;
 const discoveredNights = new Set();
 
 function progress(){ return Math.min(1, playT / GAME_LEN); }
@@ -331,9 +336,11 @@ function makeBeing(rel){
 }
 function spawnBeing(rel){
   const b = makeBeing(rel);
+  spawnCount++;
   beings.push(b);
   if (beings.filter(x => !x.leaving).length > MAX_BEINGS){
-    const oldest = beings.find(x => !x.leaving && !x.moon && !x.sun) || beings[0]; oldest.leaving = .0001;
+    const oldest = beings.find(x => !x.leaving && !x.moon && !x.sun) || beings.find(x => !x.leaving);
+    if (oldest) oldest.leaving = .0001;
   }
   ripples.push({x: b.x, y: b.y, r: b.r, max: 90 + rel.sharp*130, a: .5, hue: b.hue, w: 1});
   flashes.push({x: b.x, y: b.y, t: 0, r: 26 + b.size*30, hue: b.hue});
@@ -605,15 +612,17 @@ function resonate(dt){
   resoTimes = resoTimes.filter(r => playT - r.t < 2.5);
 }
 function checkChain(){
-  const need = era >= 1 ? 2 : 3;          // 夜半以降はひらきが起きやすい
+  const need = era >= 1 ? 2 : 3;
   if (resoTimes.length < need) return;
+  const cd = era >= 1 && era < 2 ? 2 : era >= 2 ? 4 : 6;   // 宵6秒 / 夜半2秒 / 暁4秒
+  if (playT - lastHiraki < cd) return;
   let cx = 0, cy = 0; const ns = [];
   for (const r of resoTimes){ cx += r.x; cy += r.y; ns.push(...r.notes); }
   cx /= resoTimes.length; cy /= resoTimes.length;
   ripples.push({x: cx, y: cy, r: 10, max: Math.min(W,H)*.7, a: .45, hue: 48, w: 1.6});
   flashes.push({x: cx, y: cy, t: 0, r: 70, hue: 48});
   [...new Set(ns)].sort((a,b)=>a-b).slice(0, 4).forEach((n, i) => chime(n, 0, i*.14, .9));
-  hirakiCount++;
+  hirakiCount++; lastHiraki = playT;
   announce("hiraki", "ひらき", cx, cy-50);
   vibrate([8, 40, 8]); resoTimes = [];
 }
@@ -702,15 +711,47 @@ addEventListener("keyup", e => {
   spawnBeing(rel);
 });
 
-/* ---------- 進行 ---------- */
+/* ---------- ヒント ---------- */
+const NIGHT_HINTS = {
+  hakuya:  "あかりのもとをたくさん育ててみて",
+  chorus:  "星たちが響き合うとひらきが生まれる",
+  flood:   "ひたすら手放し続けると夜が溢れる",
+  melt:    "つかんで勢いよくぶつけると星がまざる",
+  bond:    "星のそばで離すと番が生まれる",
+  moon:    "長く触れて離すとつきのこが生まれる",
+  rise:    "上へ向かって放つと昇る",
+  sink:    "下へ向かって放つと沈む",
+  hearth:  "ひとところに星を集め続けると",
+  drift:   "いろんな手放しかたを試してみて",
+};
+const hintEl = document.getElementById("hint");
+function showHint(){
+  if (playCount < 1) return;                       // 初回プレイはヒントなし
+  const locked = Object.keys(NIGHT_HINTS).filter(k => !discoveredNights.has(k));
+  if (!locked.length) return;
+  const key = locked[Math.floor(Math.random() * locked.length)];
+  hintTimer = setTimeout(() => {
+    if (mode !== "play") return;
+    hintEl.textContent = NIGHT_HINTS[key];
+    hintEl.style.opacity = ".35";
+    hintEl.style.transition = "opacity 2s ease";
+    setTimeout(() => { hintEl.style.transition = "opacity 3s ease"; hintEl.style.opacity = "0"; }, 30000);
+  }, 10000);                                       // ゲーム開始10秒後に表示
+}
+function clearHint(){
+  clearTimeout(hintTimer); hintEl.style.opacity = "0"; hintEl.textContent = "";
+}
 function startPlay(){
   beings = []; ripples = []; links = []; words = []; motes = []; flashes = []; resoTimes = []; found = {};
   holds.clear(); grabs.clear(); multiBuf = []; clearTimeout(multiTimer);
+  clearHint();
   playT = 0; mode = "play"; era = 0; shake = 0;
-  lastSpawnT = -99; combo = 0; maxCombo = 0; hirakiCount = 0; pairCount = 0; fusionCount = 0;
+  lastSpawnT = -99; combo = 0; maxCombo = 0; lastHiraki = -99; hirakiCount = 0; pairCount = 0; fusionCount = 0; spawnCount = 0;
   titleEl.classList.add("hidden");
   resultEl.classList.add("hidden"); setTimeout(() => resultEl.style.display = "none", 1200);
   clockEl.classList.add("on"); eraEl.textContent = ERA_NAME[0]; eraEl.classList.add("on"); applyEraStyle(0);
+  showHint();
+  playCount++;
 }
 const ERA_COLOR = ["#9fc4ff", "#c5aaff", "#ffc08a"];
 const ERA_SUB = ["", "響きあう刻", "昇りゆく刻"];
@@ -725,19 +766,21 @@ function markEra(idx){
   if (ERA_SUB[idx]) setTimeout(() => { if (mode === "play") sayWord(ERA_SUB[idx], W/2, H*.4 + 46); }, 850);
 }
 function snapshot(){
-  const alive = beings.filter(b => !b.leaving), n = alive.length;
-  if (n === 0) return {n:0};
+  const alive = beings.filter(b => !b.leaving), na = alive.length;
+  if (spawnCount === 0) return {n:0};
   let sh=0, lift=0, cx=0, cy=0, trSum=0, trN=0, moonN=0, sunN=0;
+  const denom = na || 1;
   for (const b of alive){ sh+=b.sharp; lift+=b.lift; cx+=b.x; cy+=b.y;
     if (b.sun) sunN++; else if (b.moon) moonN++;
     if (b.waver){ trSum+=b.tremor; trN++; } }
-  sh/=n; lift/=n; cx/=n; cy/=n;
+  sh/=denom; lift/=denom; cx/=denom; cy/=denom;
   const tr = trN ? trSum/trN : 0;
-  let spread=0; for (const b of alive) spread += Math.hypot(b.x-cx, b.y-cy); spread = (spread/n)/Math.min(W,H);
-  return {n, sh, tr, trN, lift, spread, moonCount: moonN, sunCount: sunN, hirakiCount, pairCount, fusionCount, maxCombo};
+  let spread=0; for (const b of alive) spread += Math.hypot(b.x-cx, b.y-cy); spread = (spread/denom)/Math.min(W,H);
+  return {n: spawnCount, sh, tr, trN, lift, spread, moonCount: moonN, sunCount: sunN, hirakiCount, pairCount, fusionCount, maxCombo};
 }
 function startFinale(){
   mode = "finale"; clockEl.classList.remove("on"); eraEl.classList.remove("on"); holdHumStop();
+  clearHint();
   holds.clear(); grabs.clear();
   for (const b of beings) b.grabbed = false;
   lastStats = snapshot();
@@ -760,11 +803,19 @@ function kataOf(s){
 function nightOf(s){
   if (!s || s.n === 0) return {key:"silence", name:"沈黙の夜"};
   if (s.sunCount >= 4) return {key:"hakuya", name:"白夜の夜"};
-  if (s.hirakiCount >= 5) return {key:"chorus", name:"合奏の夜"};
-  if (s.n >= 44) return {key:"flood", name:"氾濫の夜"};
+  /* 競合する4夜は条件をすべて評価し、基準値への超過率が最大のものを選ぶ */
+  const rivals = [
+    {key:"chorus", name:"合奏の夜",  val: s.hirakiCount, thr: 50},
+    {key:"flood",  name:"氾濫の夜",  val: s.n,           thr: 700},
+    {key:"melt",   name:"溶暗の夜",  val: s.fusionCount, thr: 25},
+    {key:"bond",   name:"睦みの夜",  val: s.pairCount,   thr: 500},
+  ];
+  const met = rivals.filter(r => r.val >= r.thr);
+  if (met.length > 0){
+    met.sort((a, b) => (b.val / b.thr) - (a.val / a.thr));
+    return met[0];
+  }
   if (s.moonCount >= 6) return {key:"moon", name:"月見の夜"};
-  if (s.fusionCount >= 8) return {key:"melt", name:"溶暗の夜"};
-  if (s.pairCount >= 8) return {key:"bond", name:"睦みの夜"};
   if (s.lift > .45) return {key:"rise", name:"昇天の夜"};
   if (s.lift < -.45) return {key:"sink", name:"沈潜の夜"};
   if (s.spread < .17) return {key:"hearth", name:"灯火の夜"};
